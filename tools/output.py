@@ -1,9 +1,10 @@
-import json
 import os
 import tempfile
 import time
 from pathlib import Path
 from typing import Any
+
+import jiter
 
 
 def clamp_limit(limit: int, *, default: int = 25, maximum: int = 100) -> int:
@@ -41,7 +42,7 @@ def save_json_response(payload: Any, *, prefix: str) -> str:
     output_dir = Path(os.environ.get("MONARCH_MCP_OUTPUT_DIR", tempfile.gettempdir()))
     output_dir.mkdir(parents=True, exist_ok=True)
     path = output_dir / f"{prefix}-{int(time.time() * 1000)}.json"
-    path.write_text(json.dumps(payload, indent=2, default=str), encoding="utf-8")
+    path.write_bytes(jiter.to_json(payload, indent=2, fallback=str))
     return str(path)
 
 
@@ -53,7 +54,7 @@ def ensure_context_safe_response(
     max_bytes: int = 750_000,
 ) -> dict[str, Any]:
     """Keep MCP tool results below client decode limits by saving oversized data."""
-    encoded = json.dumps(payload, default=str).encode("utf-8")
+    encoded = jiter.to_json(payload, fallback=str)
     if len(encoded) <= max_bytes:
         return payload
 
