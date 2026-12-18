@@ -176,6 +176,7 @@ async def _post(client, url, headers, body, *, read=False):
             signals
             & {
                 "MFA_REQUIRED",
+                "MFA_IS_REQUIRED_TO_PROCEED",
                 "TOTP_REQUIRED",
                 "MULTI_FACTOR_AUTHENTICATION_REQUIRED",
                 "MULTI_FACTOR_AUTH_REQUIRED",

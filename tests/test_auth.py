@@ -133,6 +133,28 @@ class AuthTests(unittest.IsolatedAsyncioTestCase):
         assert self.post.await_args is not None
         self.assertEqual(self.post.await_args.kwargs["json"]["totp"], "000000")
 
+    async def test_mfa_required_to_proceed(self):
+        challenge = response(403, {"detail": "MFA is required to proceed."})
+        self.post.side_effect = [challenge, response(200, {"token": "fresh"})]
+        with patch.object(c, "_totp", return_value="000000") as totp:
+            self.assertEqual(await c.login_with_stored_credentials(), "fresh")
+        totp.assert_called_once_with()
+        self.assertEqual(self.post.await_count, 2)
+        first, second = self.post.await_args_list
+        self.assertNotIn("totp", first.kwargs["json"])
+        self.assertEqual(second.kwargs["json"]["totp"], "000000")
+
+    async def test_repeated_mfa_challenge_stops(self):
+        self.post.return_value = response(
+            403, {"detail": "MFA is required to proceed."}
+        )
+        with (
+            patch.object(c, "_totp", return_value="000000"),
+            self.assertRaises(c.MFARequired),
+        ):
+            await c.login_with_stored_credentials()
+        self.assertEqual(self.post.await_count, 2)
+
     async def test_missing_mfa(self):
         self.post.return_value = response(403, {"code": "MFA_REQUIRED"})
         with self.assertRaises(c.MFARequired):
