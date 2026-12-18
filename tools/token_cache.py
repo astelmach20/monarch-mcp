@@ -21,6 +21,8 @@ def valid_token(token: object) -> bool:
 
 
 class TokenCache:
+    _MAGIC = b"monarch-session-v1\n"
+
     def __init__(self, path: str, email: str, seed: str):
         if os.name != "posix":
             raise RuntimeError("Private Monarch token cache requires POSIX permissions")
@@ -38,11 +40,17 @@ class TokenCache:
         ):
             raise PermissionError("Unsafe Monarch cache path")
 
+    def _read(self) -> bytes:
+        self._require_private(self.path, directory=False)
+        with self.path.open("rb") as stream:
+            if stream.readline(len(self._MAGIC)) != self._MAGIC:
+                raise PermissionError("Not a managed Monarch cache")
+            return stream.read()
+
     def load(self, fallback: str) -> str:
         try:
             self._require_private(self.path.parent, directory=True)
-            self._require_private(self.path)
-            binding, token = self.path.read_text(encoding="ascii").split("\n", 1)
+            binding, token = self._read().decode("ascii").split("\n", 1)
             if binding == self.binding and valid_token(token):
                 return token
         except FileNotFoundError:
@@ -56,9 +64,14 @@ class TokenCache:
             raise ValueError("Invalid Monarch token")
         self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         self._require_private(self.path.parent, directory=True)
+        try:
+            self._read()
+        except FileNotFoundError:
+            pass
         tmp = tempfile.NamedTemporaryFile(dir=self.path.parent, delete=False)
         try:
             with tmp:
+                tmp.write(self._MAGIC)
                 tmp.write(f"{self.binding}\n{token}".encode("ascii"))
                 tmp.flush()
                 os.fsync(tmp.fileno())

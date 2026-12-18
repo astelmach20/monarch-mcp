@@ -15,6 +15,12 @@ class CacheTests(unittest.IsolatedAsyncioTestCase):
             path = Path(d) / "session"
             cache = TokenCache(str(path), "fixture", "")
             cache.save("fresh")
+            path.write_text("other configuration")
+            with self.assertRaises(PermissionError):
+                cache.save("other")
+            self.assertEqual(path.read_text(),"other configuration")
+            path.unlink()
+            cache.save("fresh")
             path.chmod(0o644)
             self.assertEqual(cache.load("fallback"), "fallback")
             path.chmod(0o600)
