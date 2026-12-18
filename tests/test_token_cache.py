@@ -1,0 +1,47 @@
+import os
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+from tools import client
+from tools.token_cache import TokenCache
+
+
+class CacheTests(unittest.IsolatedAsyncioTestCase):
+    async def test_refresh_survives_restart_and_respects_rotation(self):
+        with TemporaryDirectory() as d:
+            path = Path(d) / "private" / "session"
+            cache = TokenCache(str(path), "fixture", "old")
+            self.assertEqual(cache.load("old"), "old")
+            with (
+                patch.object(client, "_cache", cache),
+                patch.object(client, "_state", {"token": "old"}),
+                patch.object(client, "_generation", 0),
+                patch.object(client, "_auth_until", 0),
+                patch.dict(
+                    os.environ,
+                    MONARCH_EMAIL="fixture",
+                    MONARCH_PASSWORD="dummy-password",
+                ),
+                patch.object(client, "_login", return_value="fresh"),
+                patch.object(client, "write_env_values") as save_env,
+            ):
+                await client.login_with_stored_credentials()
+                save_env.assert_not_called()
+                with self.assertRaises(client.MonarchError):
+                    await client.login_with_stored_credentials(
+                        credentials=("different", "dummy-password")
+                    )
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            self.assertNotIn("dummy-password", path.read_text())
+            self.assertEqual(
+                TokenCache(str(path), "fixture", "old").load("old"), "fresh"
+            )
+            self.assertEqual(
+                TokenCache(str(path), "fixture", "rotated").load("rotated"), "rotated"
+            )
+            self.assertEqual(TokenCache(str(path), "other", "old").load("old"), "old")
+            path.write_text("corrupt")
+            with self.assertLogs("tools.token_cache", level="WARNING"):
+                self.assertEqual(cache.load("old"), "old")

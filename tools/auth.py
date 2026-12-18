@@ -12,6 +12,6 @@ async def login(email: str, password: str) -> dict:
     """
     try:
         await login_with_stored_credentials(credentials=(email, password))
-        return {"success": True, "message": "Logged in. Credentials saved locally."}
+        return {"success": True, "message": "Logged in. Session token saved."}
     except MonarchError as exc:
         return {"success": False, "error": str(exc)}

@@ -16,12 +16,15 @@ import httpx
 from dotenv import dotenv_values
 from dotenv.parser import parse_stream
 
+from tools.token_cache import TokenCache, valid_token
+
 GRAPHQL_URL = "https://api.monarch.com/graphql"
 LOGIN_URL = "https://api.monarch.com/auth/login/"
 
-_state = {
-    "token": os.environ.get("MONARCH_TOKEN", ""),
-}
+_seed = os.getenv("MONARCH_TOKEN", "")
+_path = os.getenv("MONARCH_TOKEN_CACHE")
+_cache = TokenCache(_path, os.getenv("MONARCH_EMAIL", ""), _seed) if _path else None
+_state = {"token": _cache.load(_seed) if _cache else _seed}
 
 
 def _headers() -> dict:
@@ -240,13 +243,7 @@ async def _login(email: str, password: str) -> str:
                 raise
             data = await _post(client, LOGIN_URL, headers, {**body, "totp": code})
     token = data.get("token")
-    if (
-        not isinstance(token, str)
-        or not token
-        or any(ch.isspace() for ch in token)
-        or not token.isascii()
-        or not token.isprintable()
-    ):
+    if not isinstance(token, str) or not valid_token(token):
         raise MonarchError("Monarch login returned no valid token")
     return token
 
@@ -268,6 +265,10 @@ async def login_with_stored_credentials(*, generation=None, credentials=None) ->
             os.getenv("MONARCH_EMAIL", ""),
             os.getenv("MONARCH_PASSWORD", ""),
         )
+        if _cache and email != _cache.email:
+            raise MonarchError(
+                "Managed Monarch credentials must match the configured account"
+            )
         if not email or not password:
             raise MonarchError("Monarch login credentials missing")
         try:
@@ -276,7 +277,10 @@ async def login_with_stored_credentials(*, generation=None, credentials=None) ->
             values = {"MONARCH_TOKEN": token}
             if credentials:
                 values.update(MONARCH_EMAIL=email, MONARCH_PASSWORD=password)
-            write_env_values(values)
+            if _cache:
+                _cache.save(token)
+            else:
+                write_env_values(values)
             os.environ.update(values)
         except RetryCooldown:
             raise
