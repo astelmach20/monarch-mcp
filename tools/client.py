@@ -16,26 +16,36 @@ import httpx
 from dotenv import dotenv_values
 from dotenv.parser import parse_stream
 
-from tools.token_cache import TokenCache, valid_token
+from tools.token_cache import TokenCache
+from tools.web_session import WebSession, cookie_value
 
 GRAPHQL_URL = "https://api.monarch.com/graphql"
-LOGIN_URL = "https://api.monarch.com/auth/login/"
+CSRF_URL = "https://api.monarch.com/auth/csrf/"
+LOGIN_URL = "https://api.monarch.com/auth/web/login/"
 
 _seed = os.getenv("MONARCH_TOKEN", "")
 _path = os.getenv("MONARCH_TOKEN_CACHE")
 _cache = TokenCache(_path, os.getenv("MONARCH_EMAIL", ""), _seed) if _path else None
-_state = {"token": _cache.load(_seed) if _cache else _seed}
+_initial = _cache.load(_seed) if _cache else _seed
+_state = {"token": _initial if WebSession.decode(_initial) else _seed}
 
 
-def _headers() -> dict:
+def _base_headers() -> dict:
     return {
-        "authorization": f"Token {_state['token']}",
+        "referer": "https://app.monarch.com/",
         "content-type": "application/json",
         "monarch-client": "monarch-mcp-server",
         "monarch-client-version": "v1.0.2489",
         "client-platform": "web",
         "origin": "https://app.monarch.com",
     }
+
+
+def _headers() -> dict:
+    session = WebSession.decode(_state["token"])
+    if session is None or session.expired:
+        raise ExpiredToken("Monarch sign-in required")
+    return {**_base_headers(), **session.headers()}
 
 
 def _totp() -> str | None:
@@ -111,13 +121,16 @@ def _check_account(started):
 async def _post(client, url, headers, body, *, read=False):
     global _retry_until
     started = _generation
-    endpoint = "login" if url == LOGIN_URL else "graphql"
+    endpoint = {LOGIN_URL: "login", CSRF_URL: "csrf", GRAPHQL_URL: "graphql"}[url]
     for attempt in range(3):
         _check_account(started)
         if time.monotonic() < _retry_until:
             raise RetryCooldown("Monarch Retry-After cooldown active")
         try:
-            resp = await client.post(url, headers=headers, json=body, timeout=30)
+            if url == CSRF_URL:
+                resp = await client.get(url, headers=headers, timeout=30)
+            else:
+                resp = await client.post(url, headers=headers, json=body, timeout=30)
         except httpx.RequestError:
             log.warning(
                 "monarch.transport_failure endpoint=%s attempt=%d",
@@ -214,6 +227,8 @@ async def _post(client, url, headers, body, *, read=False):
             raise MonarchError("Monarch access denied (HTTP 403)")
         if not resp.is_success:
             raise MonarchError(f"Monarch request rejected (HTTP {status})")
+        if url in (CSRF_URL, LOGIN_URL):
+            return resp
         if not isinstance(data, dict):
             raise MonarchError("Invalid Monarch response")
         return data
@@ -228,25 +243,43 @@ class ExpiredToken(MonarchError):
 
 
 async def _login(email: str, password: str) -> str:
-    headers = {"content-type": "application/json", "client-platform": "web"}
     body = {
         "username": email,
         "password": password,
         "supports_mfa": True,
-        "trusted_device": True,
+        "web_stay_signed_in": True,
     }
     async with httpx.AsyncClient() as client:
+        initial = await _post(client, CSRF_URL, _base_headers(), None)
+        csrf = initial.cookies.get("csrftoken")
+        if not cookie_value(csrf):
+            raise MonarchError("Monarch did not issue a CSRF cookie")
+        headers = {**_base_headers(), "x-csrftoken": csrf}
         try:
-            data = await _post(client, LOGIN_URL, headers, body)
+            result = await _post(client, LOGIN_URL, headers, body)
         except MFARequired:
             code = _totp()
             if not code:
                 raise
-            data = await _post(client, LOGIN_URL, headers, {**body, "totp": code})
-    token = data.get("token")
-    if not isinstance(token, str) or not valid_token(token):
-        raise MonarchError("Monarch login returned no valid token")
-    return token
+            csrf = client.cookies.get("csrftoken", csrf)
+            if not cookie_value(csrf):
+                raise MonarchError("Invalid Monarch CSRF cookie")
+            headers = {**_base_headers(), "x-csrftoken": csrf}
+            result = await _post(client, LOGIN_URL, headers, {**body, "totp": code})
+        cookies = [
+            cookie for cookie in result.cookies.jar if cookie.name == "session_id"
+        ]
+        if (
+            len(cookies) != 1
+            or not cookies[0].secure
+            or not cookies[0].value
+            or cookies[0].is_expired()
+        ):
+            raise MonarchError("Monarch did not issue a secure session")
+        session = WebSession(
+            cookies[0].value, result.cookies.get("csrftoken", csrf), cookies[0].expires
+        )
+        return session.encode()
 
 
 async def login_with_stored_credentials(*, generation=None, credentials=None) -> str:
@@ -320,7 +353,8 @@ async def query(
     # Never replay a mutation after an ambiguous response or transport failure.
     read = query_text.lstrip().startswith(("query ", "query\n", "{"))
     started = _generation
-    refreshed = not _state["token"]
+    current = WebSession.decode(_state["token"])
+    refreshed = current is None or current.expired
     if refreshed:
         await login_with_stored_credentials(generation=_generation)
     async with httpx.AsyncClient() as client:
