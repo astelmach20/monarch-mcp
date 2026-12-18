@@ -9,6 +9,27 @@ from tools.token_cache import TokenCache
 
 
 class CacheTests(unittest.IsolatedAsyncioTestCase):
+    @unittest.skipUnless(os.name == "posix", "POSIX permissions")
+    async def test_reject_insecure_cache(self):
+        with TemporaryDirectory() as d:
+            path = Path(d) / "session"
+            cache = TokenCache(str(path), "fixture", "")
+            cache.save("fresh")
+            path.chmod(0o644)
+            self.assertEqual(cache.load("fallback"), "fallback")
+            path.chmod(0o600)
+            link = Path(d) / "symlink"
+            link.symlink_to(path)
+            self.assertEqual(
+                TokenCache(str(link), "fixture", "").load("fallback"), "fallback"
+            )
+            with patch("tools.token_cache.os.geteuid", return_value=os.getuid() + 1):
+                self.assertEqual(cache.load("fallback"), "fallback")
+            Path(d).chmod(0o777)
+            self.assertEqual(cache.load("fallback"), "fallback")
+            with self.assertRaises(PermissionError):
+                cache.save("other")
+
     async def test_refresh_survives_restart_and_respects_rotation(self):
         with TemporaryDirectory() as d:
             path = Path(d) / "private" / "session"

@@ -3,6 +3,7 @@
 import hashlib
 import logging
 import os
+import stat
 import tempfile
 from pathlib import Path
 
@@ -26,8 +27,19 @@ class TokenCache:
         # A change to the injected token or account invalidates the cached token.
         self.binding = hashlib.sha256(f"{email}\0{seed}".encode()).hexdigest()
 
+    @staticmethod
+    def _require_private(path: Path, *, directory: bool = False) -> None:
+        info = path.lstat()
+        expected = stat.S_ISDIR if directory else stat.S_ISREG
+        if not expected(info.st_mode) or (
+            os.name == "posix" and (info.st_uid != os.geteuid() or info.st_mode & 0o077)
+        ):
+            raise PermissionError("Unsafe Monarch cache path")
+
     def load(self, fallback: str) -> str:
         try:
+            self._require_private(self.path.parent, directory=True)
+            self._require_private(self.path)
             binding, token = self.path.read_text(encoding="ascii").split("\n", 1)
             if binding == self.binding and valid_token(token):
                 return token
@@ -41,6 +53,7 @@ class TokenCache:
         if not valid_token(token):
             raise ValueError("Invalid Monarch token")
         self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self._require_private(self.path.parent, directory=True)
         tmp = tempfile.NamedTemporaryFile(dir=self.path.parent, delete=False)
         try:
             with tmp:
