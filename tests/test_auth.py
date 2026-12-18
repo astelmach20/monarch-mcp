@@ -31,6 +31,7 @@ class AuthTests(unittest.IsolatedAsyncioTestCase):
         self.enterContext(
             patch.multiple(
                 c,
+                _cache=None,
                 _state={"token": "old"},
                 _generation=0,
                 _last_manual_login=0,
