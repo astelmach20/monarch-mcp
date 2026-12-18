@@ -1,6 +1,6 @@
 from datetime import date, timedelta
 
-from tools.client import drop_none, query, transaction_mutation_fields
+from tools.client import MonarchError, drop_none, query, transaction_mutation_fields
 from tools.decorators import read_tool, write_tool
 
 
@@ -332,7 +332,14 @@ async def update_transaction(
     """
     result = await query("Web_UpdateTransactionOverview", query_text, {"input": input_data})
     if tag_ids is not None:
-        result["set_tags"] = await set_transaction_tags(transaction_id, tag_ids)
+        payload = (result.get("data") or {}).get("updateTransaction") or {}
+        if not payload.get("transaction") or payload.get("errors"):
+            result["set_tags"] = {"error": "Skipped tags because the transaction update was not confirmed."}
+        else:
+            try:
+                result["set_tags"] = await set_transaction_tags(transaction_id, tag_ids)
+            except MonarchError:
+                result["set_tags"] = {"error": "Tag update unconfirmed. Verify tags separately."}
     return result
 
 
@@ -413,17 +420,19 @@ async def create_transaction(
     result = await query("Common_CreateTransactionMutation", query_text, {"input": input_data})
     create_payload = (result.get("data") or {}).get("createTransaction") or {}
     new_transaction_id = (create_payload.get("transaction") or {}).get("id")
-    followups: dict = {}
-    if new_transaction_id and (hide_from_reports is not None or review_status is not None):
-        followups["update"] = await update_transaction(
-            transaction_id=new_transaction_id,
-            hide_from_reports=hide_from_reports,
-            review_status=review_status,
-        )
-    if new_transaction_id and tag_ids is not None:
-        followups["set_tags"] = await set_transaction_tags(new_transaction_id, tag_ids)
-    if followups:
-        result.update(followups)
+    if not new_transaction_id:
+        return result
+    try:
+        if hide_from_reports is not None or review_status is not None:
+            result["update"] = await update_transaction(
+                transaction_id=new_transaction_id,
+                hide_from_reports=hide_from_reports,
+                review_status=review_status,
+            )
+        if tag_ids is not None:
+            result["set_tags"] = await set_transaction_tags(new_transaction_id, tag_ids)
+    except MonarchError:
+        result["followup_error"] = "Transaction created. Verify remaining updates separately. Do not repeat creation."
     return result
 
 

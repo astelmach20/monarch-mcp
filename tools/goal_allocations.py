@@ -1,4 +1,4 @@
-from tools.client import drop_none, query
+from tools.client import MonarchError, drop_none, query
 from tools.decorators import write_tool
 
 
@@ -109,6 +109,14 @@ async def _verified_goal(goal_id: str) -> dict | None:
     return _verified_goal_summary((raw.get("data") or {}).get("goalV2"))
 
 
+async def _attach_verification(result: dict, goal_id: str) -> None:
+    try:
+        result["verifiedGoal"] = await _verified_goal(goal_id)
+    except MonarchError:
+        result["verifiedGoal"] = None
+        result["verificationError"] = "Verification unavailable. Check the goal before repeating the write."
+
+
 @write_tool()
 async def link_goal_to_account(
     goal_id: str,
@@ -159,7 +167,7 @@ async def link_goal_to_account(
     """
     result = await query("Common_CreateGoalAccountAllocation", query_text, {"input": input_data})
     if verify:
-        result["verifiedGoal"] = await _verified_goal(goal_id)
+        await _attach_verification(result, goal_id)
     return result
 
 
@@ -205,7 +213,7 @@ async def unlink_goal_from_account(
     """
     result = await query("Common_DeleteGoalAccountAllocation", query_text, {"input": input_data})
     if verify:
-        result["verifiedGoal"] = await _verified_goal(goal_id)
+        await _attach_verification(result, goal_id)
     return result
 
 
@@ -262,5 +270,5 @@ async def update_goal_account_allocation(
     """
     result = await query("Common_UpdateGoalAccountAllocation", query_text, {"input": input_data})
     if verify:
-        result["verifiedGoal"] = await _verified_goal(goal_id)
+        await _attach_verification(result, goal_id)
     return result
