@@ -14,6 +14,18 @@ def response(status, data=None, **headers):
     return httpx.Response(status, json=data or {}, headers=headers)
 
 
+def session(value):
+    return c.WebSession(value, "csrf").encode()
+
+
+def signed_in(value):
+    return httpx.Response(
+        200,
+        request=httpx.Request("POST", c.LOGIN_URL),
+        headers={"set-cookie": f"session_id={value}; Path=/; Secure; HttpOnly"},
+    )
+
+
 async def read():
     return await c.query("X", "query X { x }")
 
@@ -32,13 +44,21 @@ class AuthTests(unittest.IsolatedAsyncioTestCase):
             patch.multiple(
                 c,
                 _cache=None,
-                _state={"token": "old"},
+                _state={"token": session("old")},
                 _generation=0,
                 _last_manual_login=0,
                 _auth_lock=asyncio.Lock(),
                 _auth_until=0,
                 _retry_until=0,
             )
+        )
+        self.bootstrap = self.enterContext(
+            patch.object(httpx.AsyncClient, "get", new_callable=AsyncMock)
+        )
+        self.bootstrap.return_value = httpx.Response(
+            200,
+            request=httpx.Request("GET", c.CSRF_URL),
+            headers={"set-cookie": "csrftoken=csrf; Path=/; Secure"},
         )
         self.save = self.enterContext(patch.object(c, "write_env_values"))
         self.post = self.enterContext(
@@ -65,7 +85,10 @@ class AuthTests(unittest.IsolatedAsyncioTestCase):
                 self.logins += 1
                 await asyncio.get_running_loop().run_in_executor(None, lambda: None)
                 return result
-            if headers["authorization"] == "Token old" and self.post.await_count <= 4:
+            if (
+                headers["cookie"].startswith("session_id=old;")
+                and self.post.await_count <= 4
+            ):
                 await barrier.wait()
                 return rejected
             return response(200, {"data": {"x": 1}})
@@ -81,16 +104,14 @@ class AuthTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all("access denied" in str(r) for r in results))
 
     async def test_single_flight(self):
-        results = await self.burst(response(401), response(200, {"token": "new"}))
+        results = await self.burst(response(401), signed_in("new"))
         self.assertEqual(results, [{"data": {"x": 1}}] * 4)
         self.assertEqual(self.logins, 1)
-        self.save.assert_called_once_with({"MONARCH_TOKEN": "new"})
-        self.assertEqual(os.environ["MONARCH_TOKEN"], "new")
+        self.save.assert_called_once_with({"MONARCH_TOKEN": session("new")})
+        self.assertEqual(os.environ["MONARCH_TOKEN"], session("new"))
 
     async def test_same_token_generation(self):
-        await self.burst(
-            response(403, {"code": "TOKEN_EXPIRED"}), response(200, {"token": "old"})
-        )
+        await self.burst(response(403, {"code": "TOKEN_EXPIRED"}), signed_in("old"))
         self.assertEqual(self.logins, 1)
 
     async def test_failure_shared_and_expires(self):
@@ -107,13 +128,13 @@ class AuthTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(c.MonarchError, "cooldown"):
             await c.login_with_stored_credentials()
         self.now += 61
-        self.post.side_effect = [response(200, {"token": "new"})]
-        self.assertEqual(await c.login_with_stored_credentials(), "new")
+        self.post.side_effect = [signed_in("new")]
+        self.assertEqual(await c.login_with_stored_credentials(), session("new"))
 
     async def test_rejected_refresh(self):
         self.post.side_effect = [
             response(401),
-            response(200, {"token": "new"}),
+            signed_in("new"),
             response(401),
         ]
         with self.assertRaises(c.ExpiredToken):
@@ -124,7 +145,7 @@ class AuthTests(unittest.IsolatedAsyncioTestCase):
     async def test_explicit_mfa(self):
         self.post.side_effect = [
             response(403, {"detail": "Multi-factor authentication required."}),
-            response(200, {"token": "fake-secret-token"}),
+            signed_in("fake-secret-token"),
         ]
         with patch.object(c, "_totp", return_value="000000"):
             result = await login("fixture", "fake-secret")
@@ -132,6 +153,28 @@ class AuthTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("fake-secret", str(result))
         assert self.post.await_args is not None
         self.assertEqual(self.post.await_args.kwargs["json"]["totp"], "000000")
+
+    async def test_mfa_required_to_proceed(self):
+        challenge = response(403, {"detail": "MFA is required to proceed."})
+        self.post.side_effect = [challenge, signed_in("fresh")]
+        with patch.object(c, "_totp", return_value="000000") as totp:
+            self.assertEqual(await c.login_with_stored_credentials(), session("fresh"))
+        totp.assert_called_once_with()
+        self.assertEqual(self.post.await_count, 2)
+        first, second = self.post.await_args_list
+        self.assertNotIn("totp", first.kwargs["json"])
+        self.assertEqual(second.kwargs["json"]["totp"], "000000")
+
+    async def test_repeated_mfa_challenge_stops(self):
+        self.post.return_value = response(
+            403, {"detail": "MFA is required to proceed."}
+        )
+        with (
+            patch.object(c, "_totp", return_value="000000"),
+            self.assertRaises(c.MFARequired),
+        ):
+            await c.login_with_stored_credentials()
+        self.assertEqual(self.post.await_count, 2)
 
     async def test_missing_mfa(self):
         self.post.return_value = response(403, {"code": "MFA_REQUIRED"})
@@ -206,7 +249,7 @@ class AuthTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_missing_token_only_one_login(self):
         c._state["token"] = ""
-        self.post.side_effect = [response(200, {"token": "new"}), response(401)]
+        self.post.side_effect = [signed_in("new"), response(401)]
         with self.assertRaises(c.ExpiredToken):
             await read()
         self.assertEqual(self.post.await_count, 2)
@@ -214,7 +257,7 @@ class AuthTests(unittest.IsolatedAsyncioTestCase):
     async def test_graphql_error_code(self):
         self.post.side_effect = [
             response(200, {"errors": [{"extensions": {"code": "UNAUTHENTICATED"}}]}),
-            response(200, {"token": "new"}),
+            signed_in("new"),
             response(200, {"data": {"x": 1}}),
         ]
         self.assertEqual(await read(), {"data": {"x": 1}})
@@ -222,7 +265,7 @@ class AuthTests(unittest.IsolatedAsyncioTestCase):
     async def test_manual_login_stops_inflight_mutation(self):
         async def switch(url, **kwargs):
             if url == c.LOGIN_URL:
-                return response(200, {"token": "other"})
+                return signed_in("other")
             await c.login_with_stored_credentials(credentials=("other", "dummy"))
             return response(401)
 
@@ -233,7 +276,7 @@ class AuthTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_missing_password_allows_immediate_manual_login(self):
         os.environ["MONARCH_PASSWORD"] = ""
-        self.post.side_effect = [response(401), response(200, {"token": "new"})]
+        self.post.side_effect = [response(401), signed_in("new")]
         with self.assertRaisesRegex(c.MonarchError, "credentials missing"):
             await read()
         self.assertTrue((await login("fixture", "dummy"))["success"])
@@ -249,11 +292,11 @@ class AuthTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(c.RetryCooldown):
             await c.login_with_stored_credentials()
         self.now += 3
-        self.post.return_value = response(200, {"token": "new"})
-        self.assertEqual(await c.login_with_stored_credentials(), "new")
+        self.post.return_value = signed_in("new")
+        self.assertEqual(await c.login_with_stored_credentials(), session("new"))
 
     async def test_switch_during_backoff(self):
-        self.post.side_effect = [response(503), response(200, {"token": "other"})]
+        self.post.side_effect = [response(503), signed_in("other")]
 
         async def switch(delay):
             await c.login_with_stored_credentials(credentials=("other", "dummy"))
@@ -266,7 +309,7 @@ class AuthTests(unittest.IsolatedAsyncioTestCase):
     async def test_switch_before_success(self):
         async def switch(url, **kwargs):
             if url == c.LOGIN_URL:
-                return response(200, {"token": "other"})
+                return signed_in("other")
             await c.login_with_stored_credentials(credentials=("other", "dummy"))
             return response(200, {"data": {"x": 1}})
 
@@ -280,7 +323,7 @@ class AuthTests(unittest.IsolatedAsyncioTestCase):
             response(
                 200, {"data": {"x": None}, "errors": [{"code": "UNAUTHENTICATED"}]}
             ),
-            response(200, {"token": "new"}),
+            signed_in("new"),
             response(200, {"data": {"x": 1}}),
         ]
         self.assertEqual(await read(), {"data": {"x": 1}})
@@ -288,10 +331,10 @@ class AuthTests(unittest.IsolatedAsyncioTestCase):
     async def test_multi_factor_auth_required(self):
         self.post.side_effect = [
             response(403, {"detail": "Multi-Factor Auth Required"}),
-            response(200, {"token": "new"}),
+            signed_in("new"),
         ]
         with patch.object(c, "_totp", return_value="000000"):
-            self.assertEqual(await c.login_with_stored_credentials(), "new")
+            self.assertEqual(await c.login_with_stored_credentials(), session("new"))
 
     async def test_partial_401_never_replays_write(self):
         data = {"data": {"save": {"id": 1}}}

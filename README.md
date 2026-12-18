@@ -20,7 +20,7 @@ An MCP (Model Context Protocol) server that connects AI assistants to [Monarch M
 - **Recurring**: Track bills and recurring transactions, list streams, rescan, and manage streams
 - **Net Worth**: Historical net worth snapshots
 - **Investments**: Portfolio holdings and performance
-- **Auto-auth**: Automatic token refresh with optional MFA/TOTP support
+- **Auto-auth**: Automatic session refresh with optional MFA/TOTP support
 - **Context-safe output**: Broad list/detail tools paginate and can save full raw responses to local JSON files instead of returning oversized MCP payloads
 
 ## Setup
@@ -37,10 +37,9 @@ uv sync
 cp env.template .env
 ```
 
-Get your Monarch Money token:
-1. Log into [app.monarchmoney.com](https://app.monarchmoney.com)
-2. Open browser DevTools → Network tab
-3. Find any request to `api.monarch.com` and copy the `authorization` header value (after "Token ")
+Use your private credential store or an owner-only `.env` file. Configure `MONARCH_EMAIL`, `MONARCH_PASSWORD`, and, for authenticator MFA, the Base32 `MONARCH_TOTP_SECRET`. Keep these values out of chat and source control.
+
+Leave `MONARCH_TOKEN` blank for first sign-in. This existing key now stores a versioned web session including the session cookie, CSRF cookie and expiry. The encoded value is a secret. Old authorization tokens are ignored. The connector obtains its own session using the web login endpoint and submits a code only after an explicit MFA challenge. Interactive challenges require user action.
 
 ### 3. Add to Claude Code
 
@@ -51,10 +50,7 @@ Add to your `~/.claude.json` under `mcpServers`:
   "monarch-money": {
     "type": "stdio",
     "command": "uv",
-    "args": ["run", "--directory", "/path/to/monarch-mcp", "python", "server.py"],
-    "env": {
-      "MONARCH_TOKEN": "your_token_here"
-    }
+    "args": ["run", "--directory", "/path/to/monarch-mcp", "python", "server.py"]
   }
 }
 ```
@@ -181,9 +177,9 @@ Add to your `~/.claude.json` under `mcpServers`:
 - Read-only tools use FastMCP `readOnlyHint` and `idempotentHint` annotations.
 - Mutating tools are tagged as writes; set-style updates are marked idempotent and delete/reset operations are marked destructive.
 - The default transport is stdio, which is the right fit for Claude Desktop/Codex-style local MCP usage. FastMCP HTTP auth providers are intentionally not wired here because stdio inherits security from the local client process.
-- Monarch authentication remains explicit via `MONARCH_TOKEN` or the optional email/password/TOTP refresh flow.
+- Monarch web sessions are stored in `MONARCH_TOKEN` or the private managed session cache.
 - Tools that can produce large payloads expose `limit`, `offset`, `include_details`, and/or `save_full_response`; oversized detail responses are written under `MONARCH_MCP_OUTPUT_DIR` or the system temp directory and a path is returned.
 
 ## Auto-Authentication
 
-If your token expires, the server automatically re-authenticates using `MONARCH_EMAIL` and `MONARCH_PASSWORD` from your `.env`. For accounts with MFA, set `MONARCH_TOTP_SECRET` to your TOTP seed.
+If your session expires, the server automatically re-authenticates using `MONARCH_EMAIL` and `MONARCH_PASSWORD` from your `.env`. For accounts with MFA, set `MONARCH_TOTP_SECRET` to your TOTP seed.
