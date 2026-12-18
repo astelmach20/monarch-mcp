@@ -11,10 +11,12 @@ def read_tool(
     """Mark a Monarch tool as read-only for MCP clients."""
     return tool(
         tags=(tags or set()) | {"read"},
-        annotations=ToolAnnotations(
-            readOnlyHint=True,
-            idempotentHint=True,
-            openWorldHint=True,
+        annotations=ToolAnnotations.model_validate(
+            {
+                "readOnlyHint": True,
+                "idempotentHint": True,
+                "openWorldHint": True,
+            }
         ),
         timeout=timeout,
     )
@@ -30,11 +32,13 @@ def write_tool(
     """Mark a Monarch tool as mutating for MCP clients."""
     return tool(
         tags=(tags or set()) | {"write"},
-        annotations=ToolAnnotations(
-            readOnlyHint=False,
-            destructiveHint=destructive,
-            idempotentHint=idempotent,
-            openWorldHint=True,
+        annotations=ToolAnnotations.model_validate(
+            {
+                "readOnlyHint": False,
+                "destructiveHint": destructive,
+                "idempotentHint": idempotent,
+                "openWorldHint": True,
+            }
         ),
         timeout=timeout,
     )
