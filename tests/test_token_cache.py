@@ -8,8 +8,8 @@ from tools import client
 from tools.token_cache import TokenCache
 
 
+@unittest.skipUnless(os.name == "posix", "Managed cache requires POSIX permissions")
 class CacheTests(unittest.IsolatedAsyncioTestCase):
-    @unittest.skipUnless(os.name == "posix", "POSIX permissions")
     async def test_reject_insecure_cache(self):
         with TemporaryDirectory() as d:
             path = Path(d) / "session"
@@ -50,6 +50,18 @@ class CacheTests(unittest.IsolatedAsyncioTestCase):
             ):
                 await client.login_with_stored_credentials()
                 save_env.assert_not_called()
+                with (
+                    patch.object(
+                        cache, "save", side_effect=PermissionError("private-fixture")
+                    ),
+                    patch.object(client, "_login", return_value="memory"),
+                    self.assertLogs(client.log, level="WARNING") as logs,
+                ):
+                    await client.login_with_stored_credentials()
+                self.assertEqual(client._state["token"], "memory")
+                self.assertEqual(client._auth_until, 0)
+                self.assertIn("cache_write_failed", str(logs.output))
+                self.assertNotIn("private-fixture", str(logs.output))
                 with self.assertRaises(client.MonarchError):
                     await client.login_with_stored_credentials(
                         credentials=("different", "dummy-password")

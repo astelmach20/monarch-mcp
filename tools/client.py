@@ -278,7 +278,12 @@ async def login_with_stored_credentials(*, generation=None, credentials=None) ->
             if credentials:
                 values.update(MONARCH_EMAIL=email, MONARCH_PASSWORD=password)
             if _cache:
-                _cache.save(token)
+                try:
+                    _cache.save(token)
+                except OSError:
+                    if credentials is not None:
+                        raise
+                    log.warning("monarch.cache_write_failed session=memory_only")
             else:
                 write_env_values(values)
             os.environ.update(values)

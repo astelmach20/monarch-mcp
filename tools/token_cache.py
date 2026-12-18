@@ -22,6 +22,8 @@ def valid_token(token: object) -> bool:
 
 class TokenCache:
     def __init__(self, path: str, email: str, seed: str):
+        if os.name != "posix":
+            raise RuntimeError("Private Monarch token cache requires POSIX permissions")
         self.path = Path(path)
         self.email = email
         # A change to the injected token or account invalidates the cached token.
