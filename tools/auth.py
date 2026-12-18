@@ -1,6 +1,4 @@
-import os
-
-from tools.client import login_with_stored_credentials, write_env_values
+from tools.client import MonarchError, login_with_stored_credentials
 from tools.decorators import write_tool
 
 
@@ -12,21 +10,8 @@ async def login(email: str, password: str) -> dict:
         email: Your Monarch Money email.
         password: Your Monarch Money password.
     """
-    write_env_values(
-        {
-            "MONARCH_EMAIL": email,
-            "MONARCH_PASSWORD": password,
-        }
-    )
-
-    os.environ["MONARCH_EMAIL"] = email
-    os.environ["MONARCH_PASSWORD"] = password
-
     try:
-        token = await login_with_stored_credentials()
-        return {
-            "success": True,
-            "message": f"Logged in. Token saved to .env (starts with {token[:12]}...).",
-        }
-    except Exception as e:
-        return {"success": False, "error": str(e)}
+        await login_with_stored_credentials(credentials=(email, password))
+        return {"success": True, "message": "Logged in. Credentials saved locally."}
+    except MonarchError as exc:
+        return {"success": False, "error": str(exc)}

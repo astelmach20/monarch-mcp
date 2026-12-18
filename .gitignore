@@ -9,3 +9,5 @@ build/
 .eggs/
 uv.lock
 monarchmoney.log
+
+.env.tmp-*
