@@ -35,7 +35,7 @@ def _base_headers() -> dict:
         "referer": "https://app.monarch.com/",
         "content-type": "application/json",
         "monarch-client": "monarch-mcp-server",
-        "monarch-client-version": "v1.0.2489",
+        "monarch-client-version": "v1.0.7380",
         "client-platform": "web",
         "origin": "https://app.monarch.com",
     }
@@ -435,6 +435,10 @@ def write_env_values(values: dict[str, str]) -> None:
                 os.unlink(tmp.name)
 
 
+def payload_error_fields() -> str:
+    return "errors { fieldErrors { field messages } message code }"
+
+
 def transaction_mutation_fields() -> str:
     return """
       transaction {
@@ -449,7 +453,7 @@ def transaction_mutation_fields() -> str:
         needsReview
         isSplitTransaction
         category { id name icon systemCategory group { id type __typename } __typename }
-        merchant { id name transactionsCount logoUrl __typename }
+        merchant { id name transactionCount logoUrl __typename }
         tags { id name color order __typename }
         account { id displayName icon logoUrl __typename }
         __typename

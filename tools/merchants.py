@@ -66,7 +66,7 @@ async def update_merchant(merchant_id: str, name: str | None = None, raw_input: 
         name: New merchant name.
         raw_input: Extra app-native UpdateMerchantInput fields.
     """
-    input_data = {"id": merchant_id}
+    input_data = {"merchantId": merchant_id}
     if name is not None:
         input_data["name"] = name
     if raw_input:

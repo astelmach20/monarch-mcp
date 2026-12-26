@@ -4,7 +4,7 @@ An MCP (Model Context Protocol) server that connects AI assistants to [Monarch M
 
 ## Features
 
-- **Accounts**: View all financial accounts, balances, and connection status
+- **Accounts**: View, edit, close, reopen, and sync accounts
 - **Transactions**: Search and filter transactions by date, category, account, or keyword
 - **Transaction CRUD**: View, create, update, bulk-update, mark reviewed, and delete transactions
 - **Transaction Splits**: Inspect, split, and unsplit transactions
@@ -61,6 +61,12 @@ Add to your `~/.claude.json` under `mcpServers`:
 |------|-------------|
 | `get_accounts` | All accounts with balances and status |
 | `get_account_balances_summary` | Quick net worth overview |
+| `update_account` | Update name, manual balance, visibility, notes, or loan details |
+| `close_account` | Close an account from a date, keeping its history |
+| `reopen_account` | Reopen a closed account |
+| `refresh_accounts` | Sync one account or every account with the banks |
+| `get_refresh_status` | Check a sync of every account |
+| `update_account_balance_history` | Correct past daily balances |
 | `get_transactions` | Search/filter transactions |
 | `get_transaction` | Details for one transaction |
 | `explain_transaction` | Monarch's explanation for one transaction |
@@ -74,12 +80,12 @@ Add to your `~/.claude.json` under `mcpServers`:
 | `delete_transaction` | Delete one transaction |
 | `bulk_delete_transactions` | Delete a set of transactions |
 | `bulk_update_transactions` | Update a set of transactions |
+| `undo_bulk_update` | Undo one bulk update |
+| `get_spending_report` | Income and spending totals for any date range, grouped by category, merchant, and/or time |
 | `start_transactions_download` | Start a CSV transaction export |
 | `get_transactions_download_session` | Check a transaction export session |
 | `move_transactions` | Move transactions using Monarch's app-native input |
-| `get_transaction_attachment_upload_info` | Get signed upload fields for an attachment |
 | `upload_transaction_attachment` | Upload and attach a local file |
-| `add_transaction_attachment_metadata` | Attach an already-uploaded asset |
 | `get_transaction_attachment` | Get attachment detail/download URL |
 | `delete_transaction_attachment` | Delete a transaction attachment |
 | `get_transaction_tags` | List transaction tags |
@@ -134,7 +140,6 @@ Add to your `~/.claude.json` under `mcpServers`:
 | `mark_goal_complete` | Mark a goal complete |
 | `mark_goal_incomplete` | Mark a goal incomplete |
 | `link_transaction_to_goal` | Link or unlink a transaction to a goal |
-| `spend_from_goal` | Spend from a goal |
 | `contribute_to_savings_goal` | Add a savings-goal contribution |
 | `withdraw_from_savings_goal` | Add a savings-goal withdrawal |
 | `update_savings_goal_event` | Update a savings-goal event |
@@ -158,7 +163,7 @@ Add to your `~/.claude.json` under `mcpServers`:
 `server.py` only configures the FastMCP v3 server. Tools are loaded from
 `tools/` with FastMCP's filesystem provider:
 
-- `tools/accounts.py`: account and balance tools
+- `tools/accounts.py`: account, balance, and bank sync tools
 - `tools/transactions.py`: transaction read, create, update, tag, bulk update, and delete tools
 - `tools/attachments.py`: transaction attachment upload/read/delete tools
 - `tools/categories.py`: category and category-group create, update, delete, reorder, and delete-preview tools
@@ -171,6 +176,20 @@ Add to your `~/.claude.json` under `mcpServers`:
 - `tools/auth.py`: login tool
 - `tools/client.py`: shared Monarch GraphQL/auth helpers
 - `tools/decorators.py`: FastMCP tool annotations and read/write tags
+
+## Schema Check
+
+Monarch has no public API, but its web app ships the full GraphQL schema. This script
+downloads it (no sign-in needed), runs every tool against a mock server built from it,
+and fails if a query or an input no longer matches:
+
+```bash
+uv run --group dev python scripts/check_schema.py
+```
+
+It lists deprecated fields too. CI runs it on every pull request and once a week, so a
+Monarch change shows up before a tool breaks. Add `--save schema.graphql` to browse the
+schema. The arguments it sends come from `SAMPLES`; a new tool may need an entry there.
 
 ## FastMCP v3 Notes
 

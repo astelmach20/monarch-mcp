@@ -79,7 +79,6 @@ def _savings_goal_fields() -> str:
       hasFutureBudgetDifferentFromCurrentMonth
       currentMonthActualBudgetAmount
       currentMonthPlannedContributionAmount
-      plannedMonthlyContribution
       spendingTotal
       netContribution
       netContributionWithSpending
@@ -167,7 +166,7 @@ def _savings_goal_summary(goal: dict) -> dict:
         "currentBalance": goal.get("currentBalance"),
         "targetDate": goal.get("targetDate"),
         "targetAmount": goal.get("targetAmount"),
-        "plannedMonthlyContribution": goal.get("plannedMonthlyContribution"),
+        "currentMonthPlannedContributionAmount": goal.get("currentMonthPlannedContributionAmount"),
         "spendingTotal": goal.get("spendingTotal"),
         "netContribution": goal.get("netContribution"),
         "balanceThisMonth": goal.get("balanceThisMonth"),
@@ -622,43 +621,6 @@ async def link_transaction_to_goal(
     }
     """
     return await query("Common_LinkTransactionToGoal", query_text, {"input": input_data})
-
-
-@write_tool()
-async def spend_from_goal(
-    transaction_id: str,
-    goal_id: str | None = None,
-    account_id: str | None = None,
-    raw_input: dict | None = None,
-) -> dict:
-    """Legacy Monarch mutation for spending from a goal.
-
-    Args:
-        transaction_id: Expense transaction UUID from get_transactions.
-        goal_id: Goal ID from list_goals.
-        account_id: Optional account ID to disambiguate goal allocation.
-        raw_input: Extra app-native SpendFromGoalInput fields.
-    """
-    input_data = drop_none(
-        {
-            "transactionId": transaction_id,
-            "goalId": goal_id,
-            "accountId": account_id,
-        }
-    )
-    if raw_input:
-        input_data.update(raw_input)
-
-    query_text = """
-    mutation Common_SpendFromGoal($input: SpendFromGoalInput!) {
-      spendFromGoal(input: $input) {
-        goalEvent { id __typename }
-        errors { message __typename }
-        __typename
-      }
-    }
-    """
-    return await query("Common_SpendFromGoal", query_text, {"input": input_data})
 
 
 @write_tool()
