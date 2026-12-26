@@ -28,4 +28,7 @@ jobs:
         run: uvx ruff check .
 
       - name: ty type check
-        run: uvx --with . ty check
+        run: uvx --with . --with graphql-core ty check
+
+      - name: Unit tests
+        run: uv run python -m unittest discover tests

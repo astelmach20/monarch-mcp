@@ -219,7 +219,6 @@ async def unlink_goal_from_account(
 
 @write_tool(idempotent=True)
 async def update_goal_account_allocation(
-    allocation_id: str,
     goal_id: str,
     account_id: str,
     amount: float | None = None,
@@ -230,7 +229,6 @@ async def update_goal_account_allocation(
     """Update an existing goals-v2 account allocation amount/settings.
 
     Args:
-        allocation_id: Goal account allocation ID from a goal's accountAllocations.
         goal_id: Goal ID from list_goals.
         account_id: Account ID for the allocation.
         amount: Explicit allocation amount.
@@ -240,7 +238,6 @@ async def update_goal_account_allocation(
     """
     input_data = drop_none(
         {
-            "id": allocation_id,
             "goalId": goal_id,
             "accountId": account_id,
             "amount": amount,

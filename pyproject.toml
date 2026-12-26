@@ -11,5 +11,8 @@ dependencies = [
     "monarchmoney-enhanced>=0.11.0",
 ]
 
+[dependency-groups]
+dev = ["graphql-core>=3.2.6"]
+
 [tool.ruff.lint]
 select = ["E4", "E7", "E9", "F", "I"]

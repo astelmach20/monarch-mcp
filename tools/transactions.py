@@ -1,6 +1,12 @@
 from datetime import date, timedelta
 
-from tools.client import MonarchError, drop_none, query, transaction_mutation_fields
+from tools.client import (
+    MonarchError,
+    drop_none,
+    payload_error_fields,
+    query,
+    transaction_mutation_fields,
+)
 from tools.decorators import read_tool, write_tool
 
 
@@ -21,6 +27,43 @@ async def _uncategorized_category_id() -> str:
     raise RuntimeError("Could not find Monarch uncategorized category")
 
 
+def _transaction_filters(
+    *,
+    start_date: str | None,
+    end_date: str | None,
+    search: str | None = None,
+    category_ids: list[str] | None = None,
+    category_group_ids: list[str] | None = None,
+    account_ids: list[str] | None = None,
+    merchant_ids: list[str] | None = None,
+    tag_ids: list[str] | None = None,
+    min_amount: float | None = None,
+    max_amount: float | None = None,
+    include_hidden: bool = False,
+    filters: dict | None = None,
+) -> dict:
+    """Build Monarch's TransactionFilterInput from tool arguments."""
+    result = drop_none(
+        {
+            "startDate": start_date,
+            "endDate": end_date,
+            "search": search or None,
+            "categories": category_ids or None,
+            "categoryGroups": category_group_ids or None,
+            "accounts": account_ids or None,
+            "merchants": merchant_ids or None,
+            "tags": tag_ids or None,
+            "absAmountGte": min_amount,
+            "absAmountLte": max_amount,
+            "transactionVisibility": "all_transactions"
+            if include_hidden
+            else "non_hidden_transactions_only",
+        }
+    )
+    result.update(filters or {})
+    return result
+
+
 @read_tool()
 async def get_transactions(
     start_date: str | None = None,
@@ -31,6 +74,12 @@ async def get_transactions(
     tag_ids: list[str] | None = None,
     limit: int = 50,
     offset: int = 0,
+    category_group_ids: list[str] | None = None,
+    merchant_ids: list[str] | None = None,
+    min_amount: float | None = None,
+    max_amount: float | None = None,
+    include_hidden: bool = False,
+    filters: dict | None = None,
 ) -> dict:
     """Search and list transactions with optional filters.
 
@@ -43,25 +92,36 @@ async def get_transactions(
         tag_ids: Filter by tag IDs.
         limit: Max results to return (default 50).
         offset: Offset for pagination.
+        category_group_ids: Filter by category group IDs.
+        merchant_ids: Filter by merchant IDs (use search_merchants to find IDs).
+        min_amount: Smallest absolute amount, ignoring sign.
+        max_amount: Largest absolute amount, ignoring sign.
+        include_hidden: Also return transactions hidden from reports.
+        filters: Extra TransactionFilterInput fields, applied last. Useful keys:
+            isUncategorized, isUntagged, isPending, isSplit, hasNotes,
+            hasAttachments, creditsOnly, debitsOnly, excludeCategories,
+            excludeAccounts, and reviewStatusSet such as
+            {"needsReviewUnassigned": true, "needsReviewAssigned": true}.
     """
     if not start_date:
         start_date = (date.today() - timedelta(days=30)).isoformat()
     if not end_date:
         end_date = date.today().isoformat()
 
-    filters: dict = {
-        "startDate": start_date,
-        "endDate": end_date,
-        "transactionVisibility": "non_hidden_transactions_only",
-    }
-    if search:
-        filters["search"] = search
-    if category_ids:
-        filters["categories"] = category_ids
-    if account_ids:
-        filters["accounts"] = account_ids
-    if tag_ids:
-        filters["tags"] = tag_ids
+    transaction_filters = _transaction_filters(
+        start_date=start_date,
+        end_date=end_date,
+        search=search,
+        category_ids=category_ids,
+        category_group_ids=category_group_ids,
+        account_ids=account_ids,
+        merchant_ids=merchant_ids,
+        tag_ids=tag_ids,
+        min_amount=min_amount,
+        max_amount=max_amount,
+        include_hidden=include_hidden,
+        filters=filters,
+    )
 
     query_text = """
     query Web_GetTransactionsList($offset: Int, $limit: Int, $filters: TransactionFilterInput, $orderBy: TransactionOrdering) {
@@ -84,7 +144,7 @@ async def get_transactions(
             __typename
           }
           merchant {
-            name id transactionsCount logoUrl
+            name id transactionCount logoUrl
             recurringTransactionStream { frequency isActive __typename }
             __typename
           }
@@ -99,7 +159,12 @@ async def get_transactions(
     return await query(
         "Web_GetTransactionsList",
         query_text,
-        {"filters": filters, "limit": limit, "offset": offset, "orderBy": "date"},
+        {
+            "filters": transaction_filters,
+            "limit": limit,
+            "offset": offset,
+            "orderBy": "date",
+        },
     )
 
 
@@ -119,7 +184,6 @@ async def get_transaction(transaction_id: str) -> dict:
         date
         hideFromReports
         hiddenByAccount
-        plaidName
         notes
         isRecurring
         reviewStatus
@@ -130,7 +194,7 @@ async def get_transaction(transaction_id: str) -> dict:
         deletedByType
         attachments { id filename originalAssetUrl __typename }
         category { id name icon systemCategory group { id type __typename } __typename }
-        merchant { id name transactionsCount logoUrl __typename }
+        merchant { id name transactionCount logoUrl __typename }
         tags { id name color order __typename }
         account { id displayName icon logoUrl __typename }
         goal { id name __typename }
@@ -311,7 +375,7 @@ async def update_transaction(
         {
             "id": transaction_id,
             "category": category_id,
-            "merchantName": merchant_name,
+            "name": merchant_name,
             "notes": notes,
             "date": transaction_date,
             "amount": amount,
@@ -624,6 +688,8 @@ async def bulk_update_transactions(
 ) -> dict:
     """Bulk-update selected transactions.
 
+    The result includes `changeBatchId`; pass it to undo_bulk_update to undo.
+
     Args:
         transaction_ids: Transaction UUIDs from get_transactions.
         updates: App-native TransactionUpdateParams. Merged after convenience args.
@@ -641,7 +707,7 @@ async def bulk_update_transactions(
             "merchantName": merchant_name,
             "notes": notes,
             "date": transaction_date,
-            "hideFromReports": hide_from_reports,
+            "hide": hide_from_reports,
             "reviewStatus": review_status,
             "tags": tag_ids,
         }
@@ -657,6 +723,7 @@ async def bulk_update_transactions(
       $expectedAffectedTransactionCount: Int!
       $updates: TransactionUpdateParams!
       $filters: TransactionFilterInput
+      $recordChangeBatch: Boolean
     ) {
       bulkUpdateTransactions(
         selectedTransactionIds: $selectedTransactionIds
@@ -665,9 +732,11 @@ async def bulk_update_transactions(
         allSelected: $allSelected
         expectedAffectedTransactionCount: $expectedAffectedTransactionCount
         filters: $filters
+        recordChangeBatch: $recordChangeBatch
       ) {
         success
         affectedCount
+        changeBatchId
         errors { message __typename }
         __typename
       }
@@ -683,5 +752,143 @@ async def bulk_update_transactions(
             "expectedAffectedTransactionCount": len(transaction_ids),
             "updates": update_data,
             "filters": {},
+            "recordChangeBatch": True,
         },
     )
+
+
+@write_tool()
+async def undo_bulk_update(change_batch_id: str) -> dict:
+    """Undo one bulk_update_transactions call.
+
+    Transactions edited again after the bulk update may be skipped; check
+    `skippedTransactionCount`.
+
+    Args:
+        change_batch_id: `changeBatchId` returned by bulk_update_transactions.
+    """
+    query_text = f"""
+    mutation Common_RevertTransactionChangeBatch($input: RevertTransactionChangeBatchInput!) {{
+      revertTransactionChangeBatch(input: $input) {{
+        success
+        transactionCount
+        revertedTransactionCount
+        skippedTransactionCount
+        pendingTransactionCount
+        {payload_error_fields()}
+      }}
+    }}
+    """
+    return await query(
+        "Common_RevertTransactionChangeBatch",
+        query_text,
+        {"input": {"batchId": change_batch_id}},
+    )
+
+
+_REPORT_ENTITIES = {
+    "category": "category { id name icon group { id name type } }",
+    "category_group": "categoryGroup { id name type }",
+    "merchant": "merchant { id name }",
+    "owner": "owner { id name }",
+}
+
+
+@read_tool()
+async def get_spending_report(
+    start_date: str,
+    end_date: str | None = None,
+    group_by: str | None = "category",
+    timeframe: str | None = None,
+    sort_by: str | None = None,
+    limit: int = 100,
+    search: str | None = None,
+    category_ids: list[str] | None = None,
+    category_group_ids: list[str] | None = None,
+    account_ids: list[str] | None = None,
+    merchant_ids: list[str] | None = None,
+    tag_ids: list[str] | None = None,
+    include_hidden: bool = False,
+    filters: dict | None = None,
+) -> dict:
+    """Get income and spending totals for any date range, calculated by Monarch.
+
+    Prefer this to adding up get_transactions pages. Expenses are negative and
+    income is positive. Transfers count in `sum` but not in the other totals.
+
+    Args:
+        start_date: Start date (YYYY-MM-DD).
+        end_date: End date (YYYY-MM-DD). Defaults to today.
+        group_by: category, category_group, merchant, owner, or null for none.
+        timeframe: Also split by day, week, month, quarter, or year.
+        sort_by: sum, sum_income, sum_expense, count, avg, first, or last.
+            Defaults to Monarch's own order.
+        limit: Max rows to return (default 100). Totals always cover every row.
+        search: Search term for merchant name or description.
+        category_ids: Filter by category IDs.
+        category_group_ids: Filter by category group IDs.
+        account_ids: Filter by account IDs.
+        merchant_ids: Filter by merchant IDs.
+        tag_ids: Filter by tag IDs.
+        include_hidden: Also count transactions hidden from reports.
+        filters: Extra TransactionFilterInput fields, applied last.
+    """
+    if group_by is not None and group_by not in _REPORT_ENTITIES:
+        raise ValueError(f"group_by must be one of {sorted(_REPORT_ENTITIES)}")
+    if group_by is None and timeframe is None:
+        raise ValueError("Provide group_by, timeframe, or both")
+    report_filters = _transaction_filters(
+        start_date=start_date,
+        end_date=end_date or date.today().isoformat(),
+        search=search,
+        category_ids=category_ids,
+        category_group_ids=category_group_ids,
+        account_ids=account_ids,
+        merchant_ids=merchant_ids,
+        tag_ids=tag_ids,
+        include_hidden=include_hidden,
+        filters=filters,
+    )
+    summary = "summary { sum sumIncome sumExpense savings savingsRate count avg first last }"
+    query_text = f"""
+    query Common_GetReportsData(
+      $filters: TransactionFilterInput!
+      $groupBy: [ReportsGroupByEntity!]
+      $groupByTimeframe: ReportsGroupByTimeframe
+      $sortBy: ReportsSortBy
+    ) {{
+      reports(
+        groupBy: $groupBy
+        groupByTimeframe: $groupByTimeframe
+        filters: $filters
+        sortBy: $sortBy
+        fillEmptyValues: false
+      ) {{
+        groupBy {{ date {_REPORT_ENTITIES.get(group_by or "", "")} }}
+        {summary}
+      }}
+      aggregates(filters: $filters, fillEmptyValues: false) {{ {summary} }}
+    }}
+    """
+    result = await query(
+        "Common_GetReportsData",
+        query_text,
+        {
+            "filters": report_filters,
+            "groupBy": [group_by] if group_by else None,
+            "groupByTimeframe": timeframe,
+            "sortBy": sort_by,
+        },
+    )
+    data = result.get("data") or {}
+    if result.get("errors") or data.get("reports") is None:
+        return result
+    rows = [drop_none(row["groupBy"]) | row["summary"] for row in data["reports"]]
+    aggregates = data.get("aggregates") or []
+    return {
+        "start_date": report_filters.get("startDate"),
+        "end_date": report_filters.get("endDate"),
+        "totals": aggregates[0]["summary"] if aggregates else None,
+        "row_count": len(rows),
+        "rows": rows[: max(1, limit)],
+    }

@@ -186,7 +186,6 @@ async def create_category_group(
 async def update_category_group(
     category_group_id: str,
     name: str | None = None,
-    group_type: str | None = None,
     group_level_budgeting_enabled: bool | None = None,
     budget_variability: str | None = None,
     raw_input: dict | None = None,
@@ -196,16 +195,14 @@ async def update_category_group(
     Args:
         category_group_id: Category group UUID.
         name: New group name.
-        group_type: Monarch group type such as income, expense, or transfer.
         group_level_budgeting_enabled: Whether the group budgets as a group.
-        budget_variability: Optional budget variability value.
+        budget_variability: fixed, flexible, or non_monthly.
         raw_input: Extra app-native UpdateCategoryGroupInput fields.
     """
     input_data = drop_none(
         {
             "id": category_group_id,
             "name": name,
-            "type": group_type,
             "groupLevelBudgetingEnabled": group_level_budgeting_enabled,
             "budgetVariability": budget_variability,
         }

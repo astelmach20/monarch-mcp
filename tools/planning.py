@@ -20,9 +20,7 @@ def _date_range_for_timeframe(timeframe: str) -> tuple[str, str]:
 
 def _net_worth_timeframe(timeframe: str) -> str:
     normalized = timeframe.upper()
-    if normalized in {"1Y", "ALL"}:
-        return "quarter" if normalized == "1Y" else "year"
-    return "month"
+    return "quarter" if normalized == "ALL" else "month"
 
 
 def _holding_summary(edge: dict) -> dict:
@@ -94,13 +92,18 @@ async def get_cash_flow(month: str | None = None) -> dict:
         "endDate": end,
         "transactionVisibility": "non_hidden_transactions_only",
     }
-    data = await query(
-        "Web_GetTransactionsList",
-        query_text,
-        {"filters": filters, "limit": 500, "offset": 0, "orderBy": "date"},
-    )
-
-    txns = data.get("data", {}).get("allTransactions", {}).get("results", [])
+    txns: list[dict] = []
+    while True:
+        data = await query(
+            "Web_GetTransactionsList",
+            query_text,
+            {"filters": filters, "limit": 500, "offset": len(txns), "orderBy": "date"},
+        )
+        page = (data.get("data") or {}).get("allTransactions") or {}
+        results = page.get("results") or []
+        txns.extend(results)
+        if not results or len(txns) >= page.get("totalCount", 0):
+            break
 
     income_by_cat: dict[str, float] = {}
     expense_by_cat: dict[str, float] = {}
@@ -395,7 +398,7 @@ async def update_flex_budget_item(
       updateOrCreateFlexBudgetItem(input: $input) {
         budgetItem {
           id
-          budgetAmount
+          plannedCashFlowAmount
           __typename
         }
         __typename
@@ -455,8 +458,8 @@ async def move_money_between_budget_categories(
     query_text = """
     mutation Web_MoveMoneyMutation($input: MoveMoneyMutationInput!) {
       moveMoneyBetweenCategories(input: $input) {
-        fromBudgetItem { id budgetAmount __typename }
-        toBudgetItem { id budgetAmount __typename }
+        fromBudgetItem { id plannedCashFlowAmount __typename }
+        toBudgetItem { id plannedCashFlowAmount __typename }
         __typename
       }
     }
